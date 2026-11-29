@@ -10,13 +10,10 @@ SchoolDocs allows students to create an account, submit requests for school docu
 ## Main features
 
 ### Student portal
-- Student registration and login
-- Student profile details: full name, email, 12-digit Learner Reference Number (LRN), grade level, and section
+- Student profile details: full name, email, 12-digit Learner Reference Number (LRN), grade level, section, school year
 - Submit requests for certificates and school records
 - Select the purpose and number of copies
 - Add optional notes for the registrar
-- View request history, status updates, and registrar notes
-- Print a request details page
 - Physical pickup reminder when a request is marked **Ready for Pickup**
 
 ### Registrar portal
@@ -25,7 +22,7 @@ SchoolDocs allows students to create an account, submit requests for school docu
 - View and search all student requests
 - Filter by request status and sort by date
 - Review individual requests
-- Update statuses: Pending, Processing, Rejected, Ready for Pickup, and Completed
+- Update statuses: Processing, Ready for Pickup, and Completed
 - Add a note or pickup instruction for the student
 - Maintain a request status history
 
@@ -61,7 +58,6 @@ SchoolDocs allows students to create an account, submit requests for school docu
 
    `http://localhost:3000`
 
-7. Register a student account using a valid 12-digit LRN, then test submitting a document request. Sign out and sign in with the registrar credentials to review and update the request.
 
 ### Stop the local server
 
@@ -83,20 +79,7 @@ SchoolDocs-Final/
 └── README.md
 ```
 
-## Deploying a demonstration online
-
-This project includes a `render.yaml` configuration for a demonstration deployment.
-
-1. Create a private GitHub repository for the project.
-2. Upload the project files. Do not upload `.env`, `data/`, real student records, or credentials.
-3. In Render, create a Web Service and connect the repository.
-4. Use `npm install` as the build command and `npm start` as the start command.
-5. Add the environment variables `ADMIN_EMAIL` and `ADMIN_PASSWORD` in the Render service settings. Use a unique strong password.
-6. Render can generate `SESSION_SECRET` through the included configuration. Confirm it is set before deployment.
-7. Deploy and open the URL provided by Render.
-
-**Important hosting note:** This prototype stores records in a local JSON file and uses the default in-memory Express session store. On a free or ephemeral hosting service, records and sessions may not persist reliably across restarts or deployments. Before relying on a hosted instance, configure persistent storage and a production-grade session store. Do not use real student records on a public demo.
-
+##
 ## Important privacy and production limitations
 
 The Learner Reference Number (LRN) is sensitive student information. Use sample/test records only while developing or demonstrating this project. Keep the GitHub repository private during development and never publish student names, LRNs, email addresses, passwords, or database files.
@@ -111,11 +94,4 @@ This is a school-project prototype, not a production-approved student records sy
 - School-approved document requirements, fees, processing timelines, and pickup procedures
 - Proper deployment monitoring and backup/restore testing
 
-The application does not automatically email or text students, generate official certificates, accept online payments, or deliver documents digitally. Students must log in to see status updates and collect approved documents physically from the school registrar.
 
-
-## Render Blueprint deployment
-
-This repository includes `render.yaml`. In Render, choose **New → Blueprint**, connect this GitHub repository, and apply the detected `schooldocs-portal` web service. Set the `ADMIN_EMAIL` and `ADMIN_PASSWORD` values when prompted or in the service's Environment page. Render generates `SESSION_SECRET`. The service uses `/api/health` as its health check.
-
-The current JSON-file database and default in-memory session store are for demonstrations only. Render Free services use ephemeral storage and may spin down; do not enter real student LRNs or records. Move to PostgreSQL and a persistent session store before any real use.
