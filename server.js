@@ -78,14 +78,45 @@ app.use(session({ name: 'schooldocs.sid', secret: SESSION_SECRET || 'local-devel
   cookie: { httpOnly: true, sameSite: 'lax', secure: IS_PRODUCTION, maxAge: 8 * 60 * 60 * 1000 } }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-let mailTransport = null;function getMailer() {
-  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
-  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS || !SMTP_FROM) return null;
-  if (!mailTransport) {
-    const nodemailer = require('nodemailer');
-    mailTransport = nodemailer.createTransport({ host: SMTP_HOST, port: Number(SMTP_PORT || 587),
-      secure: Number(SMTP_PORT || 587) === 465, auth: { user: SMTP_USER, pass: SMTP_PASS } });
+let mailTransport = null;
+let mailTransportConfigKey = '';
+
+function getMailer() {
+  const SMTP_HOST = String(process.env.SMTP_HOST || '').trim();
+  const SMTP_PORT = Number(process.env.SMTP_PORT || 587);
+  const SMTP_USER = String(process.env.SMTP_USER || '').trim();
+  const SMTP_PASS = String(process.env.SMTP_PASS || '').replace(/\s+/g, '');
+  const SMTP_FROM = String(process.env.SMTP_FROM || SMTP_USER).trim();
+
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) {
+    throw new Error('Email is not configured. Check SMTP settings.');
   }
+
+  if (![465, 587].includes(SMTP_PORT)) {
+    throw new Error('SMTP_PORT must be 465 or 587.');
+  }
+
+  const configKey = [SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS].join('|');
+
+  if (!mailTransport || mailTransportConfigKey !== configKey) {
+    const nodemailer = require('nodemailer');
+
+    mailTransport = nodemailer.createTransport({
+      host: SMTP_HOST,
+      port: SMTP_PORT,
+      secure: SMTP_PORT === 465,
+      auth: {
+        user: SMTP_USER,
+        pass: SMTP_PASS
+      },
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 20000
+    });
+
+    mailTransportConfigKey = configKey;
+  }
+
   return { transport: mailTransport, from: SMTP_FROM };
 }
 function auth(req, res, next) {
@@ -132,24 +163,131 @@ app.post('/api/requests', (req, res) => {
   const db = readDB(), now = new Date().toISOString();
   let referenceNumber = makeReference(); while (db.requests.some(r => r.referenceNumber === referenceNumber)) referenceNumber = makeReference();
   const request = { id: 'req-' + crypto.randomUUID(), referenceNumber, studentName, lrn, schoolYear, email, grade, section, contactNumber,
-    documentType, purpose, copies, notes, status: 'Ready for Pickup', registrarNote: '', createdAt: now, updatedAt: now, completedAt: null,
+    documentType, purpose, copies, notes, status: 'Processing', registrarNote: '', createdAt: now, updatedAt: now, completedAt: null,
     emailStatus: 'not_sent', emailSentAt: null, emailError: '',
-    history: [{ status: 'Ready for Pickup', note: 'Request submitted online.', at: now }] };
+    history: [{ status: 'Processing', note: 'Request submitted online and is awaiting registrar review.', at: now }] };
   db.requests.push(request); writeDB(db);
-  res.status(201).json({ referenceNumber, request: { referenceNumber, studentName, documentType, status: 'Ready for Pickup', createdAt: now } });
+  res.status(201).json({ referenceNumber, request: { referenceNumber, studentName, documentType, status: 'Processing', createdAt: now } });
 });
 app.get('/api/requests', auth, (_req, res) => { const db = readDB(); db.requests.sort((a,b) => new Date(b.createdAt) - new Date(a.createdAt)); res.json({ requests: db.requests }); });
 app.get('/api/requests/:id', auth, (req, res) => { const r = readDB().requests.find(x => x.id === req.params.id); if (!r) return res.status(404).json({ error: 'Request not found.' }); res.json({ request: r }); });
 
 async function sendCompletionEmail(r) {
+  if (!validEmail(r.email)) {
+    throw new Error('The student email address is invalid.');
+  }
+
+  const maskedLRN = r.lrn
+    ? `${r.lrn.slice(0, 4)}••••••••`
+    : 'Not provided';
+
+  const submitted = r.createdAt
+    ? new Date(r.createdAt).toLocaleString('en-PH')
+    : '—';
+
+  const completed = r.completedAt
+    ? new Date(r.completedAt).toLocaleString('en-PH')
+    : '—';
+
+  const plain = [
+    'SchoolDocs - Request Completion Receipt',
+    '',
+    `Name: ${r.studentName}`,
+    `LRN: ${maskedLRN}`,
+    `Reference: ${r.referenceNumber}`,
+    `Document: ${r.documentType}`,
+    `Purpose: ${r.purpose}`,
+    `Copies: ${r.copies}`,
+    `School Year: ${r.schoolYear}`,
+    `Submitted: ${submitted}`,
+    `Completed: ${completed}`,
+    'Status: Completed',
+    '',
+    'This email is a receipt only, not the official document. Physical pickup may still be required.'
+  ].join('\n');
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#18263d">
+      <h2>SchoolDocs</h2>
+      <h3>Request Completion Receipt</h3>
+      <p>Hello ${escapeHtml(r.studentName)}, your request is completed.</p>
+      <p><b>Reference:</b> ${escapeHtml(r.referenceNumber)}</p>
+      <p><b>Document:</b> ${escapeHtml(r.documentType)}</p>
+      <p><b>Purpose:</b> ${escapeHtml(r.purpose)}</p>
+      <p><b>Copies:</b> ${r.copies}</p>
+      <p><b>School Year:</b> ${escapeHtml(r.schoolYear)}</p>
+      <p><b>LRN:</b> ${escapeHtml(maskedLRN)}</p>
+      <p><b>Submitted:</b> ${escapeHtml(submitted)}</p>
+      <p><b>Completed:</b> ${escapeHtml(completed)}</p>
+      <p><b>Status:</b> Completed</p>
+      <p>This email is a receipt only. Physical pickup may still be required.</p>
+    </div>
+  `;
+
+  // Prefer Resend's HTTPS API when RESEND_API_KEY is configured.
+  // This avoids SMTP authentication problems such as Gmail's 535 errors.
+  const resendApiKey = String(
+    process.env.RESEND_API_KEY ||
+    (String(process.env.SMTP_HOST || '').trim().toLowerCase() === 'smtp.resend.com'
+      ? process.env.SMTP_PASS
+      : '') ||
+    ''
+  ).trim();
+  if (resendApiKey) {
+    const from = String(
+      process.env.RESEND_FROM || process.env.SMTP_FROM || 'onboarding@resend.dev'
+    ).trim();
+
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from,
+        to: [r.email],
+        subject: `SchoolDocs completed - ${r.referenceNumber}`,
+        text: plain,
+        html
+      })
+    });
+
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = result.message || result.name || `HTTP ${response.status}`;
+      throw new Error(`Resend API error: ${detail}`);
+    }
+    if (!result.id) {
+      throw new Error('Resend did not return an email ID. Check the Resend API response.');
+    }
+
+    console.log(
+      `SchoolDocs completion email accepted by Resend for request ${r.referenceNumber}. Email ID: ${result.id}`
+    );
+    return;
+  }
+
+  // SMTP remains available as a fallback when no Resend API key is configured.
   const cfg = getMailer();
-  if (!cfg) throw new Error('Email is not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM.');
-  const maskedLRN = r.lrn ? `${r.lrn.slice(0,4)}••••••••` : 'Not provided';
-  const submitted = r.createdAt ? new Date(r.createdAt).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
-  const completed = r.completedAt ? new Date(r.completedAt).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
-  const plain = ['SchoolDocs - Request Completion Receipt','',`Name: ${r.studentName}`,`LRN: ${maskedLRN}`,`Reference: ${r.referenceNumber}`,`Document: ${r.documentType}`,`Purpose: ${r.purpose}`,`Copies: ${r.copies}`,`School Year: ${r.schoolYear}`,`Submitted: ${submitted}`,`Completed: ${completed}`,'Status: Completed','','This email is a receipt only, not the official document. Physical pickup may still be required.'].join('\n');
-  await cfg.transport.sendMail({ from: cfg.from, to: r.email, subject: `SchoolDocs completed - ${r.referenceNumber}`, text: plain,
-    html: `<div style="font-family:Arial,sans-serif;max-width:620px;margin:auto;color:#18263d"><div style="background:#17365D;color:#fff;padding:22px;border-radius:12px 12px 0 0"><h2 style="margin:0">SchoolDocs</h2><p style="margin:6px 0 0">Request completion receipt</p></div><div style="padding:22px;border:1px solid #e5eaf3;border-top:0;border-radius:0 0 12px 12px"><p>Hello ${escapeHtml(r.studentName)}, your request is marked completed.</p><p style="background:#edf3f8;padding:12px;border-radius:8px"><b>Reference:</b> ${escapeHtml(r.referenceNumber)}</p><table cellpadding="8" style="width:100%;border-collapse:collapse"><tr><td>Document</td><td><b>${escapeHtml(r.documentType)}</b></td></tr><tr><td>Purpose</td><td>${escapeHtml(r.purpose)}</td></tr><tr><td>Copies</td><td>${r.copies}</td></tr><tr><td>School Year</td><td>${escapeHtml(r.schoolYear)}</td></tr><tr><td>LRN</td><td>${escapeHtml(maskedLRN)}</td></tr><tr><td>Submitted</td><td>${escapeHtml(submitted)}</td></tr><tr><td>Completed</td><td>${escapeHtml(completed)}</td></tr><tr><td>Status</td><td><b>Completed</b></td></tr></table><p style="font-size:13px;color:#526477;margin-top:18px">This email is a receipt only, not the official school document. If physical pickup is required, claim it at the registrar.</p></div></div>` });
+  const info = await cfg.transport.sendMail({
+    from: cfg.from,
+    to: r.email,
+    subject: `SchoolDocs completed - ${r.referenceNumber}`,
+    text: plain,
+    html
+  });
+
+  if (
+    !info.accepted ||
+    !info.accepted.some(address => normalizeEmail(address) === normalizeEmail(r.email))
+  ) {
+    throw new Error('SMTP did not confirm acceptance of the student recipient.');
+  }
+
+  console.log(
+    `SchoolDocs completion email accepted by SMTP for request ${r.referenceNumber}.`
+  );
 }
 async function attemptEmail(id) {
   const db = readDB(), r = db.requests.find(x => x.id === id);
@@ -161,9 +299,30 @@ async function attemptEmail(id) {
     await sendCompletionEmail(r);
     const fresh = readDB(), item = fresh.requests.find(x => x.id === id);
     item.emailStatus = 'sent'; item.emailSentAt = new Date().toISOString(); item.emailError = ''; writeDB(fresh); return { sent: true };
-  } catch (err) {
-    const fresh = readDB(), item = fresh.requests.find(x => x.id === id);
-    item.emailStatus = 'not_configured'; item.emailError = String(err.message || 'Email failed').slice(0, 300); writeDB(fresh); return { sent: false, error: item.emailError };
+    } catch (err) {
+    const fresh = readDB();
+    const item = fresh.requests.find(x => x.id === id);
+
+    if (!item) {
+      throw new Error('Request not found after email failure.');
+    }
+
+    item.emailStatus = 'failed';
+    item.emailError = String(
+      err.message || 'Email failed'
+    ).slice(0, 300);
+
+    writeDB(fresh);
+
+    console.error(
+      `SchoolDocs email failed for request ${item.referenceNumber}:`,
+      err
+    );
+
+    return {
+      sent: false,
+      error: item.emailError
+    };
   }
 }
 app.patch('/api/requests/:id', auth, async (req, res) => {
@@ -178,7 +337,7 @@ app.patch('/api/requests/:id', auth, async (req, res) => {
   if (changed) r.history.push({ status, note: note || `Status updated to ${status}.`, at: now });
   writeDB(db);
   let emailResult = null;
-  if (status === 'Completed' && previousStatus !== 'Completed' && !r.emailSentAt) emailResult = await attemptEmail(r.id);
+  if (status === 'Completed' && !r.emailSentAt) emailResult = await attemptEmail(r.id);
   res.json({ request: readDB().requests.find(x => x.id === r.id), emailResult });
 });
 app.post('/api/requests/:id/retry-email', auth, async (req, res) => { const emailResult = await attemptEmail(req.params.id); res.json({ emailResult, request: readDB().requests.find(x => x.id === req.params.id) }); });
